@@ -903,12 +903,14 @@ function pakaiRencana(data) {
 // bila semuanya terisi, dipakai jalur 1, 7, 8, lalu 9 (jalur 10 tetap tempat siaga LL).
 // Supaya jalur tidak mubazir, jalur dipakai bergantian: KA ditaruh di jalur yang paling baru
 // kosong (rangkaian sebelumnya sudah sampai peron), sehingga jalur lain tetap longgar.
-// Satu jalur hanya untuk satu rangkaian sejak mulai langsir masuk DAO sampai tiba di peron.
+// Satu jalur hanya untuk satu rangkaian sejak mulai langsir masuk DAO sampai tiba di peron,
+// ditambah jeda minimal 10 menit sebelum rangkaian berikutnya mulai langsir ke jalur itu.
 function aturJalurDAO(data) {
-  const DAY = 1440, MULAI_MALAM = 22 * 60;
+  const DAY = 1440, MULAI_MALAM = 22 * 60, JEDA = 10;
   const UTAMA = [2, 3, 4, 5, 6], CADANGAN = [1, 7, 8, 9];
   const R = data.rencana.trains;
-  const bentrok = (a, b) => [-DAY, 0, DAY].some(k => a.s < b.e + k && b.s + k < a.e);
+  // Antara rangkaian yang keluar dan rangkaian berikutnya di jalur yang sama disisakan jeda JEDA menit.
+  const bentrok = (a, b) => [-DAY, 0, DAY].some(k => a.s < b.e + JEDA + k && b.s + k < a.e + JEDA);
   const urutan = t => ((R[t.id].dep[0] - MULAI_MALAM) % DAY + DAY) % DAY;
   const pakai = {};
   for (const t of [...data.trains].sort((a, b) => urutan(a) - urutan(b))) {
