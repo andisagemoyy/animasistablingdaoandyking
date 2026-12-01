@@ -897,10 +897,37 @@ function pakaiRencana(data) {
   return data;
 }
 
+// ===== Daftar jalur DAO =====
+// Urutan prioritas dimulai dari dinas malam (22.00–07.00): KA yang berangkat paling awal sejak
+// pukul 22.00 memilih jalur lebih dulu, lalu dinas pagi dan siang. Jalur DAO 2–6 diutamakan;
+// bila semuanya terisi, dipakai jalur 1, 7, 8, lalu 9 (jalur 10 tetap tempat siaga LL).
+// Supaya jalur tidak mubazir, jalur dipakai bergantian: KA ditaruh di jalur yang paling baru
+// kosong (rangkaian sebelumnya sudah sampai peron), sehingga jalur lain tetap longgar.
+// Satu jalur hanya untuk satu rangkaian sejak mulai langsir masuk DAO sampai tiba di peron.
+function aturJalurDAO(data) {
+  const DAY = 1440, MULAI_MALAM = 22 * 60;
+  const UTAMA = [2, 3, 4, 5, 6], CADANGAN = [1, 7, 8, 9];
+  const R = data.rencana.trains;
+  const bentrok = (a, b) => [-DAY, 0, DAY].some(k => a.s < b.e + k && b.s + k < a.e);
+  const urutan = t => ((R[t.id].dep[0] - MULAI_MALAM) % DAY + DAY) % DAY;
+  const pakai = {};
+  for (const t of [...data.trains].sort((a, b) => urutan(a) - urutan(b))) {
+    const c = R[t.id], s = c.in[0];
+    const isi = {s, e: c.out[1] < s ? c.out[1] + DAY : c.out[1]};
+    const jeda = j => Math.min(Infinity, ...(pakai[j] ?? []).map(o => ((isi.s - o.e) % DAY + DAY) % DAY));
+    const pilih = daftar => daftar.filter(j => !(pakai[j] ?? []).some(o => bentrok(o, isi)))
+      .sort((a, b) => jeda(a) - jeda(b) || a - b)[0];
+    t.daoAsal ??= t.dao;
+    t.dao = pilih(UTAMA) ?? pilih(CADANGAN) ?? t.daoAsal;
+    (pakai[t.dao] ??= []).push(isi);
+  }
+  return data;
+}
+
 (() => {
 "use strict";
 const scenarios = readSchedules();
-for (const s of Object.values(scenarios)) s.rencana ? pakaiRencana(s) : susunJadwal(s, {pilihan: s.pilihan});
+for (const s of Object.values(scenarios)) s.rencana ? aturJalurDAO(pakaiRencana(s)) : susunJadwal(s, {pilihan: s.pilihan});
 function startSimulation(scenario,view={}) {
   const data=scenarios[scenario];
   const listeners=new AbortController();
