@@ -905,6 +905,20 @@ function pakaiRencana(data) {
 // kosong (rangkaian sebelumnya sudah sampai peron), sehingga jalur lain tetap longgar.
 // Satu jalur hanya untuk satu rangkaian sejak mulai langsir masuk DAO sampai tiba di peron,
 // ditambah jeda minimal 10 menit sebelum rangkaian berikutnya mulai langsir ke jalur itu.
+// Jalur DAO pilihan manual untuk KA datang 00.00–07.00 (kunci = KA berangkat).
+const JALUR_DAO_MANUAL = {
+  R54: 4,   // R53 tiba 00.19
+  R26: 5,   // R25 tiba 01.01
+  R130: 6,  // R127 tiba 01.33
+  R64F: 2,  // R71F tiba 02.59
+  R132: 3,  // R49 tiba 03.47
+  R16: 7,   // R15 tiba 03.57
+  R20: 4,   // R19 tiba 04.16
+  R2: 8,    // R3 tiba 04.47
+  R138: 6,  // R41 tiba 05.14
+  R56: 2,   // R57 tiba 06.20
+  R126: 4,  // R125 tiba 06.39
+};
 function aturJalurDAO(data) {
   const DAY = 1440, MULAI_MALAM = 22 * 60, JEDA = 10;
   const UTAMA = [2, 3, 4, 5, 6], CADANGAN = [1, 7, 8, 9];
@@ -913,9 +927,18 @@ function aturJalurDAO(data) {
   const bentrok = (a, b) => [-DAY, 0, DAY].some(k => a.s < b.e + JEDA + k && b.s + k < a.e + JEDA);
   const urutan = t => ((R[t.id].dep[0] - MULAI_MALAM) % DAY + DAY) % DAY;
   const pakai = {};
+  const isiDari = t => { const c = R[t.id], s = c.in[0]; return {s, e: c.out[1] < s ? c.out[1] + DAY : c.out[1]}; };
+  // Jalur yang ditetapkan manual (dinas malam 00.00–07.00) dipasang lebih dulu.
+  for (const t of data.trains) {
+    const j = JALUR_DAO_MANUAL[t.id];
+    if (!j) continue;
+    t.daoAsal ??= t.dao;
+    t.dao = j;
+    (pakai[j] ??= []).push(isiDari(t));
+  }
   for (const t of [...data.trains].sort((a, b) => urutan(a) - urutan(b))) {
-    const c = R[t.id], s = c.in[0];
-    const isi = {s, e: c.out[1] < s ? c.out[1] + DAY : c.out[1]};
+    if (JALUR_DAO_MANUAL[t.id]) continue;
+    const isi = isiDari(t);
     const jeda = j => Math.min(Infinity, ...(pakai[j] ?? []).map(o => ((isi.s - o.e) % DAY + DAY) % DAY));
     const pilih = daftar => daftar.filter(j => !(pakai[j] ?? []).some(o => bentrok(o, isi)))
       .sort((a, b) => jeda(a) - jeda(b) || a - b)[0];
