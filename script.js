@@ -897,62 +897,10 @@ function pakaiRencana(data) {
   return data;
 }
 
-// ===== Daftar jalur DAO =====
-// Urutan prioritas dimulai dari dinas malam (22.00–07.00): KA yang berangkat paling awal sejak
-// pukul 22.00 memilih jalur lebih dulu, lalu dinas pagi dan siang. Jalur DAO 2–6 diutamakan;
-// bila semuanya terisi, dipakai jalur 1, 7, 8, lalu 9 (jalur 10 tetap tempat siaga LL).
-// Supaya jalur tidak mubazir, jalur dipakai bergantian: KA ditaruh di jalur yang paling baru
-// kosong (rangkaian sebelumnya sudah sampai peron), sehingga jalur lain tetap longgar.
-// Satu jalur hanya untuk satu rangkaian sejak mulai langsir masuk DAO sampai tiba di peron,
-// ditambah jeda minimal 10 menit sebelum rangkaian berikutnya mulai langsir ke jalur itu.
-// Jalur DAO pilihan manual untuk KA datang 00.00–07.00 (kunci = KA berangkat).
-const JALUR_DAO_MANUAL = {
-  R54: 4,   // R53 tiba 00.19
-  R26: 5,   // R25 tiba 01.01
-  R130: 6,  // R127 tiba 01.33
-  R64F: 2,  // R71F tiba 02.59
-  R132: 3,  // R49 tiba 03.47
-  R16: 7,   // R15 tiba 03.57
-  R20: 4,   // R19 tiba 04.16
-  R2: 8,    // R3 tiba 04.47
-  R138: 6,  // R41 tiba 05.14
-  R56: 2,   // R57 tiba 06.20
-  R126: 4,  // R125 tiba 06.39
-};
-function aturJalurDAO(data) {
-  const DAY = 1440, MULAI_MALAM = 22 * 60, JEDA = 10;
-  const UTAMA = [2, 3, 4, 5, 6], CADANGAN = [1, 7, 8, 9];
-  const R = data.rencana.trains;
-  // Antara rangkaian yang keluar dan rangkaian berikutnya di jalur yang sama disisakan jeda JEDA menit.
-  const bentrok = (a, b) => [-DAY, 0, DAY].some(k => a.s < b.e + JEDA + k && b.s + k < a.e + JEDA);
-  const urutan = t => ((R[t.id].dep[0] - MULAI_MALAM) % DAY + DAY) % DAY;
-  const pakai = {};
-  const isiDari = t => { const c = R[t.id], s = c.in[0]; return {s, e: c.out[1] < s ? c.out[1] + DAY : c.out[1]}; };
-  // Jalur yang ditetapkan manual (dinas malam 00.00–07.00) dipasang lebih dulu.
-  for (const t of data.trains) {
-    const j = JALUR_DAO_MANUAL[t.id];
-    if (!j) continue;
-    t.daoAsal ??= t.dao;
-    t.dao = j;
-    (pakai[j] ??= []).push(isiDari(t));
-  }
-  for (const t of [...data.trains].sort((a, b) => urutan(a) - urutan(b))) {
-    if (JALUR_DAO_MANUAL[t.id]) continue;
-    const isi = isiDari(t);
-    const jeda = j => Math.min(Infinity, ...(pakai[j] ?? []).map(o => ((isi.s - o.e) % DAY + DAY) % DAY));
-    const pilih = daftar => daftar.filter(j => !(pakai[j] ?? []).some(o => bentrok(o, isi)))
-      .sort((a, b) => jeda(a) - jeda(b) || a - b)[0];
-    t.daoAsal ??= t.dao;
-    t.dao = pilih(UTAMA) ?? pilih(CADANGAN) ?? t.daoAsal;
-    (pakai[t.dao] ??= []).push(isi);
-  }
-  return data;
-}
-
 (() => {
 "use strict";
 const scenarios = readSchedules();
-for (const s of Object.values(scenarios)) s.rencana ? aturJalurDAO(pakaiRencana(s)) : susunJadwal(s, {pilihan: s.pilihan});
+for (const s of Object.values(scenarios)) s.rencana ? pakaiRencana(s) : susunJadwal(s, {pilihan: s.pilihan});
 function startSimulation(scenario,view={}) {
   const data=scenarios[scenario];
   const listeners=new AbortController();
@@ -1453,7 +1401,7 @@ function startSimulation(scenario,view={}) {
       if(tab==="arrivals"){
         const t=inboundMap.get(row.code), p=plan[t.id], arrive=p.jay.end;
         const num=cell(line,undefined,trainLink(row.code,t));
-        num.append(dom("small",row.supplemental?"Fakultatif · rekap JAKK":row.shift+" · baris "+row.row));
+        num.append(dom("small",row.nataru?"Tambahan Nataru":row.supplemental?"Fakultatif · rekap JAKK":row.shift+" · baris "+row.row));
         const time=cell(line,timeText(row.arrival));time.className="t-time";
         if(arrive!==row.arrival)time.append(dom("small","Masuk "+timeText(arrive)+" · tertahan "+(arrive-row.arrival)+" mnt"));
         const start=cell(line,undefined,eventLink(timeText(p.in.start),t,p.in.start,"langsir"));
@@ -1465,7 +1413,7 @@ function startSimulation(scenario,view={}) {
         cell(line,"JAKK "+t.inTrack+" → DAO "+t.dao);
         cell(line,"LM · "+row.movement);cell(line,row.dao);cell(line,row.peron);
       } else {
-        const num=cell(line,undefined,trainLink(row.id,row));num.append(dom("small",row.name+(row.supplemental?" · F":"")));
+        const num=cell(line,undefined,trainLink(row.id,row));num.append(dom("small",row.name+(row.nataru?" · Nataru":row.supplemental?" · F":"")));
         cell(line,timeText(row.loco)).className="t-time";
         const dep=cell(line,timeText(row.departure));dep.className="t-time";
         if(row.earlyBy){
@@ -1620,8 +1568,7 @@ function readSchedules() {
   return {
     "full": {
       "source": "GAPEKA ANYAR EDIT 2026(1).xlsx",
-      "rencana": {"trains":{"R54":{"jay":[16,19,9],"in":[22,30,9],"lm":[31,37,7],"out":[240,246,8],"dep":[281,284,8],"pickup":[179,189,0],"ll":[246,251,8],"l104":[240,243,6],"gandeng":[254,259,8],"early":15,"wait":0,"earlyReason":"Jalur 8 dipakai R3 (datang 04:47) · R130 berangkat 04:58","cepat":["out","ll"]},"R130":{"jay":[90,93,9],"in":[98,106,9],"lm":[107,113,7],"out":[275,281,9],"dep":[298,301,9],"ld":[257,264,7],"early":9,"wait":0,"earlyReason":"LL kembali ke DAO 05:06","cepat":["out","ld"]},"R26":{"jay":[58,61,9],"in":[64,72,9],"lm":[73,79,7],"out":[300,306,8],"dep":[346,349,8],"pickup":[263,273,0],"ll":[306,311,8],"l104":[303,306,6],"gandeng":[311,316,8],"early":3,"wait":0,"earlyReason":"R64F keluar DAO 05:49 · Jalur 8 dipakai R64F (berangkat 06:09)","cepat":["out","ll"]},"R132":{"jay":[224,227,8],"in":[230,236,8],"lm":[237,243,7],"out":[337,345,9],"dep":[365,368,9],"ld":[314,324,7],"early":0,"wait":0,"cepat":["in"]},"R64F":{"jay":[176,179,9],"in":[184,192,9],"lm":[193,199,7],"out":[349,357,8],"dep":[369,372,8],"ld":[330,337,7],"early":16,"wait":0,"earlyReason":"Jalur 8 dipakai R20 (berangkat 06:44) · R57 masuk DAO 06:24","cepat":["ld"]},"R32":{"jay":[1339,1342,9],"in":[1345,1353,9],"lm":[1354,1360,7],"out":[390,396,9],"dep":[398,401,9],"ld":[330,337,7],"early":2,"wait":0,"earlyReason":"R125 datang 06:41 · Jalur 9 dipakai R125 (datang 06:44)","outReason":["R57 datang 06:18","Jalur 9 dipakai R57 (datang 06:21)"],"pasangan":"R64F","cepat":["out","ld"]},"R20":{"jay":[257,260,9],"in":[267,275,9],"lm":[279,285,7],"out":[372,378,8],"dep":[404,407,8],"ld":[354,361,7],"early":9,"wait":4,"waitReason":["Jalur 9 dipakai R15 (datang 03:57)","R15 masuk DAO 04:11"],"earlyReason":"R125 masuk DAO 06:51 · R61 datang 06:54","outReason":["R57 masuk DAO 06:24"],"cepat":["out","ld"]},"R138":{"jay":[311,314,9],"in":[319,327,9],"lm":[334,340,7],"out":[417,423,9],"dep":[425,428,9],"ld":[367,377,7],"early":0,"wait":0,"outReason":["Jalur 9 dipakai R125 (datang 06:44)","R20 berangkat 06:44"],"cepat":["out"]},"R2":{"jay":[284,287,8],"in":[290,296,8],"lm":[297,303,7],"out":[432,438,9],"dep":[444,447,9],"early":0,"wait":0,"outReason":["Jalur 9 dipakai R138 (berangkat 07:05)","LD R56 masuk DAO 07:05"],"cepat":["in","out"]},"R16":{"jay":[234,237,9],"in":[251,257,9],"lm":[261,267,7],"out":[452,460,9],"dep":[473,476,9],"early":0,"wait":0,"cepat":["in"]},"R56":{"jay":[378,381,9],"in":[384,390,9],"lm":[429,435,7],"out":[476,484,9],"dep":[501,504,9],"ld":[425,432,7],"early":0,"wait":1,"waitReason":["R20 keluar DAO 06:12"],"cepat":["in","ld"]},"R46":{"jay":[1285,1288,8],"in":[1291,1299,8],"lm":[1300,1306,7],"out":[491,499,8],"dep":[521,524,8],"ld":[470,480,7],"early":0,"wait":5,"waitReason":["R62 keluar DAO 21:16","LL kembali ke DAO 21:22"],"cepat":[]},"R126":{"jay":[401,404,9],"in":[411,417,9],"lm":[436,442,7],"out":[523,531,9],"dep":[552,555,9],"ld":[496,506,7],"early":0,"wait":5,"waitReason":["Jalur 9 dipakai R32 (berangkat 06:38)","R32 berangkat 06:38"],"cepat":["in"]},"R60":{"jay":[414,417,8],"in":[439,447,8],"lm":[448,454,7],"out":[587,595,9],"dep":[613,616,9],"ld":[556,566,7],"early":0,"wait":1,"waitReason":["R125 masuk DAO 06:51"],"cepat":[]},"R18":{"jay":[680,683,9],"in":[686,694,9],"lm":[695,701,7],"out":[923,929,8],"dep":[950,953,8],"pickup":[877,887,0],"ll":[929,934,8],"l104":[931,934,6],"gandeng":[934,939,8],"early":17,"wait":0,"earlyReason":"Jalur 8 dipakai R13 (datang 15:58) · R76F keluar DAO 16:08","cepat":["out","ll"]},"R76F":{"jay":[858,861,8],"in":[866,874,8],"lm":[875,881,7],"out":[968,974,8],"dep":[993,996,8],"ld":[945,952,7],"early":0,"wait":0,"cepat":["out","ld"]},"R52":{"jay":[584,587,8],"in":[595,603,8],"lm":[604,610,7],"out":[986,992,9],"dep":[1007,1010,9],"ld":[945,952,7],"early":0,"wait":0,"pasangan":"R76F","cepat":["out","ld"]},"R58":{"jay":[974,977,9],"in":[980,986,9],"lm":[992,998,7],"out":[1015,1021,9],"dep":[1090,1093,9],"pickup":[988,995,0],"ll":[1021,1026,9],"l104":[1023,1026,6],"gandeng":[1026,1031,9],"early":0,"wait":2,"waitReason":["R76F keluar DAO 16:08"],"cepat":["in","out","pickup","ll"]},"R50":{"jay":[845,848,9],"in":[853,861,9],"lm":[862,868,7],"out":[1098,1106,8],"dep":[1122,1125,8],"ld":[1077,1087,7],"early":5,"wait":0,"earlyReason":"R4 keluar DAO 18:44","cepat":[]},"R4":{"jay":[997,1000,8],"in":[1003,1011,8],"lm":[1012,1018,7],"out":[1124,1132,9],"dep":[1170,1173,9],"pickup":[1026,1036,0],"ll":[1132,1138,9],"l104":[1149,1152,6],"gandeng":[1152,1157,9],"early":0,"wait":0,"cepat":[]},"R14":{"jay":[955,958,8],"in":[962,968,8],"lm":[972,978,7],"out":[1178,1186,9],"dep":[1208,1211,9],"ld":[1145,1155,7],"early":0,"wait":1,"waitReason":["R137 masuk DAO 15:52"],"cepat":["in"]},"R42":{"jay":[942,945,9],"in":[952,958,9],"lm":[959,965,7],"out":[1211,1219,9],"dep":[1238,1241,9],"ld":[1187,1197,7],"early":0,"wait":5,"waitReason":["Jalur 9 dipakai R29 (datang 15:23)","R29 masuk DAO 15:34"],"cepat":["in"]},"R34":{"jay":[920,923,9],"in":[934,942,9],"lm":[949,955,7],"out":[1248,1256,9],"dep":[1273,1276,9],"ld":[1227,1237,7],"early":20,"wait":0,"earlyReason":"Jalur 9 dipakai R62 (berangkat 22:11) · R45 masuk DAO 21:31","cepat":[]},"R62":{"jay":[1105,1108,9],"in":[1112,1120,9],"lm":[1121,1127,7],"out":[1276,1282,9],"dep":[1331,1334,9],"pickup":[1232,1242,0],"ll":[1282,1288,9],"l104":[1290,1293,6],"gandeng":[1293,1298,9],"early":0,"wait":0,"cepat":["out"]},"R36":{"jay":[1142,1145,8],"in":[1150,1158,8],"lm":[1159,1165,7],"out":[1359,1367,9],"dep":[1382,1385,9],"ld":[1338,1348,7],"early":0,"wait":0,"cepat":[]},"R80F":{"jay":[572,575,9],"in":[579,587,9],"lm":[592,598,7],"out":[1366,1374,8],"dep":[1415,1418,8],"pickup":[1333,1343,0],"ll":[1374,1380,8],"l104":[1380,1383,6],"gandeng":[1383,1388,8],"early":0,"wait":0,"cepat":[]}},"pelanggaran":["R32 keluar DAO 8 mnt sebelum berangkat (aturan 20–30) karena R57 datang 06:18, Jalur 9 dipakai R57 (datang 06:21)","R20 keluar DAO 32 mnt sebelum berangkat (aturan 20–30) karena R57 masuk DAO 06:24","R138 keluar DAO 8 mnt sebelum berangkat (aturan 20–30) karena Jalur 9 dipakai R125 (datang 06:44), R20 berangkat 06:44","R2 keluar DAO 12 mnt sebelum berangkat (aturan 20–30) karena Jalur 9 dipakai R138 (berangkat 07:05), LD R56 masuk DAO 07:05","LM L57-2 menunggu 39 mnt di DAO (aturan maks 7)","LM L125-2 menunggu 19 mnt di DAO (aturan maks 7)"],"ringkasan":{"tepat":17,"awal":{"R54":15,"R130":9,"R26":3,"R64F":16,"R32":2,"R20":9,"R18":17,"R50":5,"R34":20},"tertahan":{"R19":4,"R57":1,"R45":5,"R125":5,"R61":1,"R55":2,"R13":1,"R137":5},"cepat":32,"pergerakan":175,"status":"OPTIMAL"}},
-      "pilihan": {"early": {"R54": 5, "R20": 5, "R52": 2, "R138": 3, "R32": 1, "R18": 5, "R130": 5, "R36": 5, "R34": 5, "R50": 5}, "outTrack": {"R4": 8}, "inTrack": {}, "hold": {}},
+      "rencana": {"trains":{"R54":{"jay":[16,19,9],"in":[22,30,9],"lm":[31,37,7],"out":[240,246,8],"dep":[281,284,8],"pickup":[179,189,0],"ll":[246,251,8],"l104":[240,243,6],"gandeng":[254,259,8],"early":15,"wait":0,"earlyReason":"Jalur 8 dipakai R3 (datang 04:47) · R130 berangkat 04:58","cepat":["out","ll"]},"R130":{"jay":[90,93,9],"in":[98,106,9],"lm":[107,113,7],"out":[275,281,9],"dep":[298,301,9],"ld":[257,264,7],"early":9,"wait":0,"earlyReason":"LL kembali ke DAO 05:06","cepat":["out","ld"]},"R26":{"jay":[58,61,9],"in":[64,72,9],"lm":[73,79,7],"out":[300,306,8],"dep":[346,349,8],"pickup":[263,273,0],"ll":[306,311,8],"l104":[303,306,6],"gandeng":[311,316,8],"early":3,"wait":0,"earlyReason":"R64F keluar DAO 05:49 · Jalur 8 dipakai R64F (berangkat 06:09)","cepat":["out","ll"]},"R132":{"jay":[224,227,8],"in":[230,236,8],"lm":[237,243,7],"out":[337,345,9],"dep":[365,368,9],"ld":[314,324,7],"early":0,"wait":0,"cepat":["in"]},"R64F":{"jay":[176,179,9],"in":[184,192,9],"lm":[193,199,7],"out":[349,357,8],"dep":[369,372,8],"ld":[330,337,7],"early":16,"wait":0,"earlyReason":"Jalur 8 dipakai R20 (berangkat 06:44) · R57 masuk DAO 06:24","cepat":["ld"]},"R32":{"jay":[1339,1342,9],"in":[1345,1353,9],"lm":[1354,1360,7],"out":[390,396,9],"dep":[398,401,9],"ld":[330,337,7],"early":2,"wait":0,"earlyReason":"R125 datang 06:41 · Jalur 9 dipakai R125 (datang 06:44)","outReason":["R57 datang 06:18","Jalur 9 dipakai R57 (datang 06:21)"],"pasangan":"R64F","cepat":["out","ld"]},"R20":{"jay":[257,260,9],"in":[267,275,9],"lm":[279,285,7],"out":[372,378,8],"dep":[404,407,8],"ld":[354,361,7],"early":9,"wait":4,"waitReason":["Jalur 9 dipakai R15 (datang 03:57)","R15 masuk DAO 04:11"],"earlyReason":"R125 masuk DAO 06:51 · R61 datang 06:54","outReason":["R57 masuk DAO 06:24"],"cepat":["out","ld"]},"R138":{"jay":[311,314,9],"in":[319,327,9],"lm":[334,340,7],"out":[417,423,9],"dep":[425,428,9],"ld":[367,377,7],"early":0,"wait":0,"outReason":["Jalur 9 dipakai R125 (datang 06:44)","R20 berangkat 06:44"],"cepat":["out"]},"R2":{"jay":[284,287,8],"in":[290,296,8],"lm":[297,303,7],"out":[432,438,9],"dep":[444,447,9],"early":0,"wait":0,"outReason":["Jalur 9 dipakai R138 (berangkat 07:05)","LD R56 masuk DAO 07:05"],"cepat":["in","out"]},"R16":{"jay":[234,237,9],"in":[251,257,9],"lm":[261,267,7],"out":[452,460,9],"dep":[473,476,9],"early":0,"wait":0,"cepat":["in"]},"R56":{"jay":[378,381,9],"in":[384,390,9],"lm":[429,435,7],"out":[476,484,9],"dep":[501,504,9],"ld":[425,432,7],"early":0,"wait":1,"waitReason":["R20 keluar DAO 06:12"],"cepat":["in","ld"]},"R46":{"jay":[1285,1288,8],"in":[1291,1299,8],"lm":[1300,1306,7],"out":[491,499,8],"dep":[521,524,8],"ld":[470,480,7],"early":0,"wait":5,"waitReason":["R62 keluar DAO 21:16","LL kembali ke DAO 21:22"],"cepat":[]},"R126":{"jay":[401,404,9],"in":[411,417,9],"lm":[436,442,7],"out":[523,531,9],"dep":[552,555,9],"ld":[496,506,7],"early":0,"wait":5,"waitReason":["Jalur 9 dipakai R32 (berangkat 06:38)","R32 berangkat 06:38"],"cepat":["in"]},"R60":{"jay":[414,417,8],"in":[439,447,8],"lm":[448,454,7],"out":[587,595,9],"dep":[613,616,9],"ld":[556,566,7],"early":0,"wait":1,"waitReason":["R125 masuk DAO 06:51"],"cepat":[]},"R18":{"jay":[680,683,9],"in":[686,694,9],"lm":[695,701,7],"out":[940,946,9],"dep":[967,970,9],"pickup":[891,901,0],"ll":[946,951,9],"l104":[931,934,6],"gandeng":[953,958,9],"early":0,"wait":0,"cepat":["out","ll"]},"R76F":{"jay":[858,861,8],"in":[866,874,8],"lm":[875,881,7],"out":[976,982,8],"dep":[984,987,8],"ld":[957,964,7],"early":9,"wait":0,"earlyReason":"Jalur 8 dipakai R52 (berangkat 16:47) · R55 masuk DAO 16:33","outReason":["Jalur 8 dipakai R13 (datang 16:00)","LM L29-2 keluar DAO 16:07"],"cepat":["out","ld"]},"R52":{"jay":[584,587,8],"in":[595,603,8],"lm":[604,610,7],"out":[987,993,8],"dep":[1007,1010,8],"ld":[957,964,7],"early":0,"wait":0,"pasangan":"R76F","cepat":["out","ld"]},"R58":{"jay":[973,976,9],"in":[993,999,9],"lm":[1003,1009,7],"out":[1026,1032,9],"dep":[1090,1093,9],"pickup":[999,1006,0],"ll":[1032,1037,9],"l104":[1023,1026,6],"gandeng":[1037,1042,9],"early":0,"wait":1,"waitReason":["R13 masuk DAO 16:10"],"cepat":["in","out","pickup","ll"]},"R50":{"jay":[845,848,9],"in":[853,861,9],"lm":[862,868,7],"out":[1098,1106,8],"dep":[1122,1125,8],"ld":[1077,1087,7],"early":5,"wait":0,"earlyReason":"R4 keluar DAO 18:44","cepat":[]},"R4":{"jay":[999,1002,9],"in":[1009,1017,9],"lm":[1018,1024,7],"out":[1124,1132,9],"dep":[1170,1173,9],"pickup":[1037,1047,0],"ll":[1132,1138,9],"l104":[1149,1152,6],"gandeng":[1152,1157,9],"early":0,"wait":2,"waitReason":["Jalur 9 dipakai R55 (datang 16:16)"],"cepat":[]},"R14":{"jay":[957,960,8],"in":[970,976,8],"lm":[980,986,7],"out":[1178,1186,9],"dep":[1208,1211,9],"ld":[1143,1153,7],"early":0,"wait":3,"waitReason":["Jalur 8 dipakai R137 (datang 15:40)","LD gandeng R18 15:53"],"cepat":["in"]},"R42":{"jay":[937,940,8],"in":[951,957,8],"lm":[961,966,7],"out":[1211,1219,9],"dep":[1238,1241,9],"ld":[1187,1197,7],"early":0,"wait":0,"cepat":["in","lm"]},"R34":{"jay":[923,926,9],"in":[932,940,9],"lm":[967,973,7],"out":[1248,1256,9],"dep":[1273,1276,9],"ld":[1227,1237,7],"early":20,"wait":3,"waitReason":["R7001 masuk DAO 15:20"],"earlyReason":"Jalur 9 dipakai R62 (berangkat 22:11) · R45 masuk DAO 21:31","cepat":[]},"R62":{"jay":[1105,1108,9],"in":[1112,1120,9],"lm":[1121,1127,7],"out":[1276,1282,9],"dep":[1331,1334,9],"pickup":[1232,1242,0],"ll":[1282,1288,9],"l104":[1290,1293,6],"gandeng":[1293,1298,9],"early":0,"wait":0,"cepat":["out"]},"R36":{"jay":[1142,1145,8],"in":[1148,1154,8],"lm":[1155,1161,7],"out":[1359,1367,9],"dep":[1382,1385,9],"ld":[1338,1348,7],"early":0,"wait":0,"cepat":["in"]},"R80F":{"jay":[914,917,8],"in":[920,926,8],"lm":[927,933,7],"out":[1366,1374,8],"dep":[1415,1418,8],"pickup":[1333,1343,0],"ll":[1374,1380,8],"l104":[1380,1383,6],"gandeng":[1383,1388,8],"early":0,"wait":0,"cepat":["in"]},"R7002":{"jay":[572,575,9],"in":[579,587,9],"lm":[592,598,7],"out":[814,822,8],"dep":[842,845,8],"ld":[793,803,7],"early":4,"wait":0,"earlyReason":"R133 datang 14:05","cepat":[]},"R7006":{"jay":[1041,1044,8],"in":[1047,1055,8],"lm":[1056,1062,7],"out":[1196,1204,8],"dep":[1226,1229,8],"ld":[1173,1183,7],"early":0,"wait":2,"waitReason":["LD gandeng R58 17:17"],"cepat":[]}},"pelanggaran":["R32 keluar DAO 8 mnt sebelum berangkat (aturan 20–30) karena R57 datang 06:18, Jalur 9 dipakai R57 (datang 06:21)","R20 keluar DAO 32 mnt sebelum berangkat (aturan 20–30) karena R57 masuk DAO 06:24","R138 keluar DAO 8 mnt sebelum berangkat (aturan 20–30) karena Jalur 9 dipakai R125 (datang 06:44), R20 berangkat 06:44","R2 keluar DAO 12 mnt sebelum berangkat (aturan 20–30) karena Jalur 9 dipakai R138 (berangkat 07:05), LD R56 masuk DAO 07:05","LM L57-2 menunggu 39 mnt di DAO (aturan maks 7)","LM L125-2 menunggu 19 mnt di DAO (aturan maks 7)","R76F keluar DAO 8 mnt sebelum berangkat (aturan 20–30) karena Jalur 8 dipakai R13 (datang 16:00), LM L29-2 keluar DAO 16:07","LD R76F menunggu 13 mnt di jalur 7 (aturan maks 8)","LD R52 menunggu 13 mnt di jalur 7 (aturan maks 8)","LM L29-2 menunggu 27 mnt di DAO (aturan maks 7)"],"manuver":{"R130":[5,8],"R132":[3,6],"R64F":[3],"R32":[3],"R20":[3,4,7],"R138":[3,4,7],"R2":[4,5,7,9],"R16":[4,5,7,9],"R56":[5,6,7,9],"R46":[1,5,6,8,9],"R126":[1,2,3,5,6,8,9],"R60":[1,2,3,4,5,6,8,9],"R76F":[3,4,5],"R52":[3,4,5],"R50":[3,8],"R14":[3,4,7],"R42":[4,5,7],"R34":[2,4,5,6,7],"R36":[4,5,6,7,8,9],"R7002":[3,5,6,7,8,9],"R7006":[4,7]},"ringkasan":{"tepat":18,"awal":{"R54":15,"R130":9,"R26":3,"R64F":16,"R32":2,"R20":9,"R76F":9,"R50":5,"R34":20,"R7002":4},"tertahan":{"R19":4,"R57":1,"R45":5,"R125":5,"R61":1,"R55":1,"R1":2,"R13":3,"R29":3,"R7005":2},"cepat":35,"pergerakan":187,"status":"FEASIBLE"}},
       "trains": [
         {
           "id": "R54",
@@ -2140,6 +2087,49 @@ function readSchedules() {
           }
         },
         {
+          "id": "R7002",
+          "inbound": "R79F",
+          "name": "Sembrani Tambahan",
+          "line": "JAKK-GMR",
+          "loco": 785,
+          "locoCode": "L7002-1",
+          "formerCode": "L79F-2",
+          "departure": 846,
+          "arrival": 575,
+          "mode": "LD",
+          "formation": "10 kereta",
+          "dao": 1,
+          "arrivalCars": 10,
+          "departureCars": 10,
+          "requiredIn9": false,
+          "requiredOut9": false,
+          "inTrack": 9,
+          "outTrack": 8,
+          "departureSources": [
+            {
+              "code": "R7002",
+              "row": 0,
+              "shift": "Pagi",
+              "supplemental": true,
+              "nataru": true
+            }
+          ],
+          "arrivalSource": {
+            "code": "R79F",
+            "arrival": 575,
+            "name": "Gajayana Fakultatif",
+            "movement": "Langsir ke DAO",
+            "dao": "Sesuai simulasi PLR",
+            "peron": "Sesuai simulasi PLR",
+            "row": 0,
+            "shift": "Pagi",
+            "supplemental": true,
+            "nataru": false
+          },
+          "supplemental": true,
+          "nataru": true
+        },
+        {
           "id": "R18",
           "inbound": "R17",
           "name": "Muria",
@@ -2396,6 +2386,49 @@ function readSchedules() {
           }
         },
         {
+          "id": "R7006",
+          "inbound": "R7005",
+          "name": "Tambahan GMR-YK",
+          "line": "JAKK-GMR",
+          "loco": 1165,
+          "locoCode": "L7006-1",
+          "formerCode": "L7005-2",
+          "departure": 1226,
+          "arrival": 1042,
+          "mode": "LD",
+          "formation": "10 kereta",
+          "dao": 2,
+          "arrivalCars": 10,
+          "departureCars": 10,
+          "requiredIn9": false,
+          "requiredOut9": false,
+          "inTrack": 8,
+          "outTrack": 8,
+          "departureSources": [
+            {
+              "code": "R7006",
+              "row": 0,
+              "shift": "Siang",
+              "supplemental": true,
+              "nataru": true
+            }
+          ],
+          "arrivalSource": {
+            "code": "R7005",
+            "arrival": 1042,
+            "name": "Tambahan YK-GMR",
+            "movement": "Langsir ke DAO",
+            "dao": "Sesuai simulasi PLR",
+            "peron": "Sesuai simulasi PLR",
+            "row": 0,
+            "shift": "Siang",
+            "supplemental": true,
+            "nataru": true
+          },
+          "supplemental": true,
+          "nataru": true
+        },
+        {
           "id": "R42",
           "inbound": "R137",
           "name": "Pandalungan",
@@ -2541,14 +2574,14 @@ function readSchedules() {
         },
         {
           "id": "R80F",
-          "inbound": "R79F",
+          "inbound": "R7001",
           "name": "Gajayana Fakultatif",
           "line": "JAKK-GMR",
           "loco": 1361,
           "locoCode": "L80F-1",
-          "formerCode": "L79F-2",
+          "formerCode": "L7001-2",
           "departure": 1415,
-          "arrival": 575,
+          "arrival": 917,
           "mode": "LL",
           "formation": "10 kereta",
           "dao": 1,
@@ -2567,15 +2600,16 @@ function readSchedules() {
             }
           ],
           "arrivalSource": {
-            "code": "R79F",
-            "arrival": 575,
-            "name": "Gajayana Fakultatif",
+            "code": "R7001",
+            "arrival": 917,
+            "name": "Sembrani Tambahan",
             "movement": "Langsir ke DAO",
             "dao": "Sesuai simulasi PLR",
             "peron": "Sesuai simulasi PLR",
-            "row": 17,
-            "shift": "Pagi",
-            "supplemental": true
+            "row": 0,
+            "shift": "Siang",
+            "supplemental": true,
+            "nataru": true
           },
           "supplemental": true
         }
@@ -2840,6 +2874,13 @@ function readSchedules() {
             {
               "code": "R60",
               "row": 7
+            },
+            {
+              "code": "R7002",
+              "row": 0,
+              "shift": "Pagi",
+              "supplemental": true,
+              "nataru": true
             }
           ],
           "notes": [
@@ -2857,6 +2898,18 @@ function readSchedules() {
           "name": "Siang",
           "sheet": "DINAS SIANG",
           "arrivals": [
+            {
+              "code": "R7001",
+              "arrival": 917,
+              "name": "Sembrani Tambahan",
+              "movement": "Langsir ke DAO",
+              "dao": "Sesuai simulasi PLR",
+              "peron": "Sesuai simulasi PLR",
+              "row": 0,
+              "shift": "Siang",
+              "supplemental": true,
+              "nataru": true
+            },
             {
               "code": "R29",
               "arrival": 923,
@@ -2906,6 +2959,18 @@ function readSchedules() {
               "peron": "2R1 1L58 1STAY",
               "row": 23,
               "shift": "Siang"
+            },
+            {
+              "code": "R7005",
+              "arrival": 1042,
+              "name": "Tambahan YK-GMR",
+              "movement": "Langsir ke DAO",
+              "dao": "Sesuai simulasi PLR",
+              "peron": "Sesuai simulasi PLR",
+              "row": 0,
+              "shift": "Siang",
+              "supplemental": true,
+              "nataru": true
             },
             {
               "code": "R59",
@@ -2994,6 +3059,13 @@ function readSchedules() {
             {
               "code": "R36",
               "row": 11
+            },
+            {
+              "code": "R7006",
+              "row": 0,
+              "shift": "Siang",
+              "supplemental": true,
+              "nataru": true
             }
           ],
           "notes": [
@@ -3909,7 +3981,7 @@ function readSchedules() {
     },
     "regular": {
       "source": "GAPEKA ANYAR EDIT 2026(1).xlsx",
-      "rencana": {"trains":{"R2":{"jay":[284,287,8],"in":[290,296,8],"lm":[297,303,7],"out":[432,438,9],"dep":[444,447,9],"early":0,"wait":0,"outReason":["Jalur 9 dipakai R138 (berangkat 07:05)","LD R56 masuk DAO 07:05"],"cepat":["in","out"]},"R132":{"jay":[224,227,8],"in":[230,236,8],"lm":[237,243,7],"out":[337,345,9],"dep":[365,368,9],"ld":[314,324,7],"early":0,"wait":0,"cepat":["in"]},"R62":{"jay":[1105,1108,9],"in":[1112,1120,9],"lm":[1121,1127,7],"out":[1276,1282,9],"dep":[1331,1334,9],"pickup":[1232,1242,0],"ll":[1282,1288,9],"l104":[1290,1293,6],"gandeng":[1293,1298,9],"early":0,"wait":0,"cepat":["out"]},"R138":{"jay":[311,314,9],"in":[319,327,9],"lm":[334,340,7],"out":[417,423,9],"dep":[425,428,9],"ld":[367,377,7],"early":0,"wait":0,"outReason":["Jalur 9 dipakai R125 (datang 06:44)","R20 berangkat 06:44"],"cepat":["out"]},"R34":{"jay":[920,923,9],"in":[934,942,9],"lm":[949,955,7],"out":[1248,1256,9],"dep":[1273,1276,9],"ld":[1227,1237,7],"early":20,"wait":0,"earlyReason":"Jalur 9 dipakai R62 (berangkat 22:11) · R45 masuk DAO 21:31","cepat":[]},"R52":{"jay":[584,587,8],"in":[595,603,8],"lm":[604,610,7],"out":[986,992,9],"dep":[1007,1010,9],"ld":[945,952,7],"early":0,"wait":0,"cepat":["out","ld"]},"R126":{"jay":[401,404,9],"in":[411,417,9],"lm":[436,442,7],"out":[523,531,9],"dep":[552,555,9],"ld":[496,506,7],"early":0,"wait":5,"waitReason":["Jalur 9 dipakai R32 (berangkat 06:38)","R32 berangkat 06:38"],"cepat":["in"]},"R36":{"jay":[1142,1145,8],"in":[1150,1158,8],"lm":[1159,1165,7],"out":[1359,1367,9],"dep":[1382,1385,9],"ld":[1338,1348,7],"early":0,"wait":0,"cepat":[]},"R60":{"jay":[414,417,8],"in":[439,447,8],"lm":[448,454,7],"out":[587,595,9],"dep":[613,616,9],"ld":[556,566,7],"early":0,"wait":1,"waitReason":["R125 masuk DAO 06:51"],"cepat":[]},"R20":{"jay":[257,260,9],"in":[267,275,9],"lm":[279,285,7],"out":[372,378,8],"dep":[404,407,8],"ld":[354,361,7],"early":9,"wait":4,"waitReason":["Jalur 9 dipakai R15 (datang 03:57)","R15 masuk DAO 04:11"],"earlyReason":"R125 masuk DAO 06:51 · R61 datang 06:54","outReason":["R57 masuk DAO 06:24"],"cepat":["out","ld"]},"R46":{"jay":[1285,1288,8],"in":[1291,1299,8],"lm":[1300,1306,7],"out":[491,499,8],"dep":[521,524,8],"ld":[470,480,7],"early":0,"wait":5,"waitReason":["R62 keluar DAO 21:16","LL kembali ke DAO 21:22"],"cepat":[]},"R14":{"jay":[955,958,8],"in":[962,968,8],"lm":[972,978,7],"out":[1178,1186,9],"dep":[1208,1211,9],"ld":[1145,1155,7],"early":0,"wait":1,"waitReason":["R137 masuk DAO 15:52"],"cepat":["in"]},"R42":{"jay":[942,945,9],"in":[952,958,9],"lm":[959,965,7],"out":[1211,1219,9],"dep":[1238,1241,9],"ld":[1187,1197,7],"early":0,"wait":5,"waitReason":["Jalur 9 dipakai R29 (datang 15:23)","R29 masuk DAO 15:34"],"cepat":["in"]},"R130":{"jay":[90,93,9],"in":[98,106,9],"lm":[107,113,7],"out":[275,281,9],"dep":[298,301,9],"ld":[257,264,7],"early":9,"wait":0,"earlyReason":"LL kembali ke DAO 05:06","cepat":["out","ld"]},"R16":{"jay":[234,237,9],"in":[251,257,9],"lm":[261,267,7],"out":[452,460,9],"dep":[473,476,9],"early":0,"wait":0,"cepat":["in"]},"R26":{"jay":[58,61,9],"in":[64,72,9],"lm":[73,79,7],"out":[300,306,8],"dep":[346,349,8],"pickup":[263,273,0],"ll":[306,311,8],"l104":[303,306,6],"gandeng":[311,316,8],"early":3,"wait":0,"earlyReason":"Langsir keluar DAO terhalang LM L41-2 keluar DAO 05:34 · R41 masuk DAO 05:19","cepat":["out","ll"]},"R18":{"jay":[680,683,9],"in":[686,694,9],"lm":[695,701,7],"out":[923,929,8],"dep":[950,953,8],"pickup":[877,887,0],"ll":[929,934,8],"l104":[931,934,6],"gandeng":[934,939,8],"early":17,"wait":0,"earlyReason":"Jalur 8 dipakai R13 (datang 15:58)","cepat":["out","ll"]},"R58":{"jay":[974,977,9],"in":[980,986,9],"lm":[992,998,7],"out":[1015,1021,9],"dep":[1090,1093,9],"pickup":[988,995,0],"ll":[1021,1026,9],"l104":[1023,1026,6],"gandeng":[1026,1031,9],"early":0,"wait":2,"waitReason":[],"cepat":["in","out","pickup","ll"]},"R32":{"jay":[1339,1342,9],"in":[1345,1353,9],"lm":[1354,1360,7],"out":[390,396,9],"dep":[398,401,9],"ld":[330,337,7],"early":2,"wait":0,"earlyReason":"R125 datang 06:41 · Jalur 9 dipakai R125 (datang 06:44)","outReason":["R57 datang 06:18","Jalur 9 dipakai R57 (datang 06:21)"],"cepat":["out","ld"]},"R56":{"jay":[378,381,9],"in":[384,390,9],"lm":[429,435,7],"out":[476,484,9],"dep":[501,504,9],"ld":[425,432,7],"early":0,"wait":1,"waitReason":["R20 keluar DAO 06:12"],"cepat":["in","ld"]},"R54":{"jay":[16,19,9],"in":[22,30,9],"lm":[31,37,7],"out":[240,246,8],"dep":[281,284,8],"pickup":[179,189,0],"ll":[246,251,8],"l104":[240,243,6],"gandeng":[254,259,8],"early":15,"wait":0,"earlyReason":"Jalur 8 dipakai R3 (datang 04:47) · R130 berangkat 04:58","cepat":["out","ll"]},"R4":{"jay":[997,1000,8],"in":[1003,1011,8],"lm":[1012,1018,7],"out":[1124,1132,9],"dep":[1170,1173,9],"pickup":[1026,1036,0],"ll":[1132,1138,9],"l104":[1149,1152,6],"gandeng":[1152,1157,9],"early":0,"wait":0,"cepat":[]},"R50":{"jay":[845,848,9],"in":[853,861,9],"lm":[862,868,7],"out":[1098,1106,8],"dep":[1122,1125,8],"ld":[1077,1087,7],"early":5,"wait":0,"earlyReason":"R4 keluar DAO 18:44","cepat":[]}},"pelanggaran":["R32 keluar DAO 8 mnt sebelum berangkat (aturan 20–30) karena R57 datang 06:18, Jalur 9 dipakai R57 (datang 06:21)","R20 keluar DAO 32 mnt sebelum berangkat (aturan 20–30) karena R57 masuk DAO 06:24","R138 keluar DAO 8 mnt sebelum berangkat (aturan 20–30) karena Jalur 9 dipakai R125 (datang 06:44), R20 berangkat 06:44","R2 keluar DAO 12 mnt sebelum berangkat (aturan 20–30) karena Jalur 9 dipakai R138 (berangkat 07:05), LD R56 masuk DAO 07:05","LM L57-2 menunggu 39 mnt di DAO (aturan maks 7)","LM L125-2 menunggu 19 mnt di DAO (aturan maks 7)"],"ringkasan":{"tepat":15,"awal":{"R34":20,"R20":9,"R130":9,"R26":3,"R18":17,"R32":2,"R54":15,"R50":5},"tertahan":{"R125":5,"R61":1,"R19":4,"R45":5,"R13":1,"R137":5,"R55":2,"R57":1},"cepat":29,"pergerakan":175,"status":"OPTIMAL"}},
+      "rencana": {"trains":{"R32":{"jay":[1339,1342,9],"in":[1345,1353,9],"lm":[1354,1360,7],"out":[390,396,9],"dep":[398,401,9],"ld":[330,337,7],"early":2,"wait":0,"earlyReason":"R125 datang 06:41 · Jalur 9 dipakai R125 (datang 06:44)","outReason":["R57 datang 06:18","Jalur 9 dipakai R57 (datang 06:21)"],"cepat":["out","ld"]},"R14":{"jay":[957,960,8],"in":[970,976,8],"lm":[980,986,7],"out":[1178,1186,9],"dep":[1208,1211,9],"ld":[1143,1153,7],"early":0,"wait":3,"waitReason":["Jalur 8 dipakai R137 (datang 15:40)","LD gandeng R18 15:53"],"cepat":["in"]},"R34":{"jay":[923,926,9],"in":[932,940,9],"lm":[967,973,7],"out":[1248,1256,9],"dep":[1273,1276,9],"ld":[1227,1237,7],"early":20,"wait":3,"waitReason":[],"earlyReason":"Jalur 9 dipakai R62 (berangkat 22:11) · R45 masuk DAO 21:31","cepat":[]},"R138":{"jay":[311,314,9],"in":[319,327,9],"lm":[334,340,7],"out":[417,423,9],"dep":[425,428,9],"ld":[367,377,7],"early":0,"wait":0,"outReason":["Jalur 9 dipakai R125 (datang 06:44)","R20 berangkat 06:44"],"cepat":["out"]},"R130":{"jay":[90,93,9],"in":[98,106,9],"lm":[107,113,7],"out":[275,281,9],"dep":[298,301,9],"ld":[257,264,7],"early":9,"wait":0,"earlyReason":"LL kembali ke DAO 05:06","cepat":["out","ld"]},"R16":{"jay":[234,237,9],"in":[251,257,9],"lm":[261,267,7],"out":[452,460,9],"dep":[473,476,9],"early":0,"wait":0,"cepat":["in"]},"R126":{"jay":[401,404,9],"in":[411,417,9],"lm":[436,442,7],"out":[523,531,9],"dep":[552,555,9],"ld":[496,506,7],"early":0,"wait":5,"waitReason":["Jalur 9 dipakai R32 (berangkat 06:38)","R32 berangkat 06:38"],"cepat":["in"]},"R60":{"jay":[414,417,8],"in":[439,447,8],"lm":[448,454,7],"out":[587,595,9],"dep":[613,616,9],"ld":[556,566,7],"early":0,"wait":1,"waitReason":["R125 masuk DAO 06:51"],"cepat":[]},"R26":{"jay":[58,61,9],"in":[64,72,9],"lm":[73,79,7],"out":[300,306,8],"dep":[346,349,8],"pickup":[263,273,0],"ll":[306,311,8],"l104":[303,306,6],"gandeng":[311,316,8],"early":3,"wait":0,"earlyReason":"Langsir keluar DAO terhalang LM L41-2 keluar DAO 05:34 · R41 masuk DAO 05:19","cepat":["out","ll"]},"R20":{"jay":[257,260,9],"in":[267,275,9],"lm":[279,285,7],"out":[372,378,8],"dep":[404,407,8],"ld":[354,361,7],"early":9,"wait":4,"waitReason":["Jalur 9 dipakai R15 (datang 03:57)","R15 masuk DAO 04:11"],"earlyReason":"R125 masuk DAO 06:51 · R61 datang 06:54","outReason":["R57 masuk DAO 06:24"],"cepat":["out","ld"]},"R4":{"jay":[999,1002,9],"in":[1009,1017,9],"lm":[1018,1024,7],"out":[1124,1132,9],"dep":[1170,1173,9],"pickup":[1037,1047,0],"ll":[1132,1138,9],"l104":[1149,1152,6],"gandeng":[1152,1157,9],"early":0,"wait":2,"waitReason":["Jalur 9 dipakai R55 (datang 16:16)"],"cepat":[]},"R36":{"jay":[1142,1145,8],"in":[1148,1154,8],"lm":[1155,1161,7],"out":[1359,1367,9],"dep":[1382,1385,9],"ld":[1338,1348,7],"early":0,"wait":0,"cepat":["in"]},"R56":{"jay":[378,381,9],"in":[384,390,9],"lm":[429,435,7],"out":[476,484,9],"dep":[501,504,9],"ld":[425,432,7],"early":0,"wait":1,"waitReason":["R20 keluar DAO 06:12"],"cepat":["in","ld"]},"R18":{"jay":[680,683,9],"in":[686,694,9],"lm":[695,701,7],"out":[940,946,9],"dep":[967,970,9],"pickup":[891,901,0],"ll":[946,951,9],"l104":[931,934,6],"gandeng":[953,958,9],"early":0,"wait":0,"cepat":["out","ll"]},"R54":{"jay":[16,19,9],"in":[22,30,9],"lm":[31,37,7],"out":[240,246,8],"dep":[281,284,8],"pickup":[179,189,0],"ll":[246,251,8],"l104":[240,243,6],"gandeng":[254,259,8],"early":15,"wait":0,"earlyReason":"Jalur 8 dipakai R3 (datang 04:47) · R130 berangkat 04:58","cepat":["out","ll"]},"R52":{"jay":[584,587,8],"in":[595,603,8],"lm":[604,610,7],"out":[987,993,8],"dep":[1007,1010,8],"ld":[957,964,7],"early":0,"wait":0,"cepat":["out","ld"]},"R2":{"jay":[284,287,8],"in":[290,296,8],"lm":[297,303,7],"out":[432,438,9],"dep":[444,447,9],"early":0,"wait":0,"outReason":["Jalur 9 dipakai R138 (berangkat 07:05)","LD R56 masuk DAO 07:05"],"cepat":["in","out"]},"R132":{"jay":[224,227,8],"in":[230,236,8],"lm":[237,243,7],"out":[337,345,9],"dep":[365,368,9],"ld":[314,324,7],"early":0,"wait":0,"cepat":["in"]},"R42":{"jay":[937,940,8],"in":[951,957,8],"lm":[961,966,7],"out":[1211,1219,9],"dep":[1238,1241,9],"ld":[1187,1197,7],"early":0,"wait":0,"cepat":["in","lm"]},"R62":{"jay":[1105,1108,9],"in":[1112,1120,9],"lm":[1121,1127,7],"out":[1276,1282,9],"dep":[1331,1334,9],"pickup":[1232,1242,0],"ll":[1282,1288,9],"l104":[1290,1293,6],"gandeng":[1293,1298,9],"early":0,"wait":0,"cepat":["out"]},"R50":{"jay":[845,848,9],"in":[853,861,9],"lm":[862,868,7],"out":[1098,1106,8],"dep":[1122,1125,8],"ld":[1077,1087,7],"early":5,"wait":0,"earlyReason":"R4 keluar DAO 18:44","cepat":[]},"R58":{"jay":[973,976,9],"in":[993,999,9],"lm":[1003,1009,7],"out":[1026,1032,9],"dep":[1090,1093,9],"pickup":[999,1006,0],"ll":[1032,1037,9],"l104":[1023,1026,6],"gandeng":[1037,1042,9],"early":0,"wait":1,"waitReason":["R13 masuk DAO 16:10"],"cepat":["in","out","pickup","ll"]},"R46":{"jay":[1285,1288,8],"in":[1291,1299,8],"lm":[1300,1306,7],"out":[491,499,8],"dep":[521,524,8],"ld":[470,480,7],"early":0,"wait":5,"waitReason":["R62 keluar DAO 21:16","LL kembali ke DAO 21:22"],"cepat":[]}},"pelanggaran":["R32 keluar DAO 8 mnt sebelum berangkat (aturan 20–30) karena R57 datang 06:18, Jalur 9 dipakai R57 (datang 06:21)","R20 keluar DAO 32 mnt sebelum berangkat (aturan 20–30) karena R57 masuk DAO 06:24","R138 keluar DAO 8 mnt sebelum berangkat (aturan 20–30) karena Jalur 9 dipakai R125 (datang 06:44), R20 berangkat 06:44","R2 keluar DAO 12 mnt sebelum berangkat (aturan 20–30) karena Jalur 9 dipakai R138 (berangkat 07:05), LD R56 masuk DAO 07:05","LM L57-2 menunggu 39 mnt di DAO (aturan maks 7)","LM L125-2 menunggu 19 mnt di DAO (aturan maks 7)","LD R52 menunggu 13 mnt di jalur 7 (aturan maks 8)","LM L29-2 menunggu 27 mnt di DAO (aturan maks 7)"],"manuver":{"R130":[4,5,8],"R132":[3,4,6],"R32":[3,4],"R20":[3,4,7],"R138":[3,4,7],"R2":[4,5,7,9],"R16":[4,5,7,9],"R56":[5,6,7,9],"R46":[1,5,6,8,9],"R126":[1,2,3,5,6,8,9],"R60":[1,2,3,4,5,6,8,9],"R52":[1,3,4,5,8],"R50":[1,2,3,8],"R14":[1,2,3,4,7],"R42":[1,2,4,5,7],"R34":[1,2,4,5,6,7],"R36":[1,4,5,6,7,8,9]},"ringkasan":{"tepat":16,"awal":{"R54":15,"R130":9,"R26":3,"R32":2,"R20":9,"R50":5,"R34":20},"tertahan":{"R19":4,"R57":1,"R45":5,"R125":5,"R61":1,"R55":1,"R1":2,"R13":3,"R29":3},"cepat":35,"pergerakan":187,"status":"FEASIBLE"}},
       "pilihan": {"early": {"R54": 5, "R20": 5, "R52": 2, "R32": 1, "R138": 3, "R18": 5, "R130": 5, "R36": 5, "R50": 5, "R34": 5}, "outTrack": {}, "inTrack": {"R36": 9}, "hold": {"R34": 24}},
       "trains": [
         {
